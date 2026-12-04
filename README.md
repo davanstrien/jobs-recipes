@@ -27,7 +27,8 @@ recipe in this repository has several files or steps, a tested full run with its
 
 | recipe | what you get | hardware, time, cost |
 |---|---|---|
-| [decision-model](decision-model/) | a fine-tuned Kev-4B decision model that answers one question about a text with your labels, pushed with a model card | 1 × A100 (`a100-large`), 78 min for 2,000 records, about $3.30 |
+| [decision-model](decision-model/) | a fine-tuned Kev-4B decision model that answers one question about a text with your labels, pushed with a model card (when you already have labelled training data) | 1 × A100 (`a100-large`), 78 min for 2,000 records, about $3.30 |
+| [distil-decision-model](distil-decision-model/) | a 47M encoder classifier distilled from a 26B open decision model (`pplx-decider-v1.2`) with no training set — 90.4–91.4 % on venue gold vs 91.6 % teacher in the arXiv worked example (~100× cheaper inference) | 1 × RTX PRO 6000 + 1 × A10G, 69 min end-to-end (50k labels + train + 807k `cs.*`), $2.85 ($3.80 w/ all 3.15M arXiv) |
 | [filter-dataset](filter-dataset/) | a filtered subset of a large Hub dataset, pushed as a new dataset; one SQL expression, Polars or DuckDB | 1 CPU Job (`cpu-upgrade`), 6-8 min for 97M FineWeb-Edu rows (Polars), under $0.01 |
 | [tiny-voca](tiny-voca/) | a 4.5M-parameter English TTS model with two voices, trained from scratch; WER close to the released checkpoint in one tested run | 1 × RTX PRO 6000, about 5.5 h, about $15 |
 
@@ -43,14 +44,19 @@ Job with `-v ./<recipe>:/scripts:ro`. Each recipe's README gives its exact comma
 
 `hf jobs uv run` reads its own options (`--dry-run`, `--timeout`, `--name`, `--label`, ...) even after the script path, so
 a script option with the same name never reaches the script. Put `--` before the script's options to pass them through
-(`hf jobs uv run ... script.py -- --timeout 5`). The scripts in this repository do not use option names that the CLI uses.
+(`hf jobs uv run ... script.py -- --timeout 5`). UV scripts can also declare default launch settings (`flavor`, `timeout`,
+`python`, `secrets`) in a `[tool.hf-jobs]` table inside their PEP 723 header; CLI flags override them.
 
 ## Watch, cost and stop a Job
 
+- Start with `hf jobs hardware` to check live hourly prices and current GPU availability (`available` vs `low`) before
+  picking a flavor. Pass `--scheduling-timeout 10m` if you want a Job to fail fast instead of sitting in `SCHEDULING`.
 - `hf jobs run` and `hf jobs uv run` stream the log and wait. Add `--detach` to get the Job id at once; an agent should
   do this, so it can check the Job and stop it.
-- `hf jobs ps -a` lists your Jobs, `hf jobs logs <id>` prints the log, `hf jobs inspect <id>` gives the status and the
-  running time, and `hf jobs cancel <id>` stops a Job.
+- `hf jobs ls` lists running and scheduling Jobs (`hf jobs ls -a` lists all; `ps` is an alias). `hf jobs logs <id>`
+  prints currently available logs and exits — add `-f` (`--follow`) to stream or `--tail N` for the last N lines.
+  `hf jobs wait <id>` blocks until the Job finishes, `hf jobs inspect <id>` gives the status and running time, and
+  `hf jobs cancel <id>` stops a Job.
 - Cost = running time × the flavor's price per hour (`hf jobs hardware`).
 - `--secrets HF_TOKEN` passes your token to the Job: from the `HF_TOKEN` variable, or else from `hf auth login`.
 - A local folder in `-v` (for example `-v ./tiny-voca:/scripts:ro`) and a local script in `hf jobs uv run` are first
