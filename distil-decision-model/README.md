@@ -12,11 +12,11 @@ a fixed classification schema, trained one GPU at a time via a bucket with no li
 
 Three core Jobs, from an unlabelled Parquet file to a Hub model and scored dataset:
 
-| step | script | default flavor | what it does |
-|---|---|---|---|
-| 1. label | `label.py` | `rtx-pro-6000` (`--fp8`) | runs `pplx-decider-v1.2` in process on your sample + gold rows; saves full probability vectors in resumable Parquet parts |
-| 2. train | `train.py` | `a10g-small` | fine-tunes a 47M ModernBERT student on soft probabilities; writes `metrics.json` and optionally pushes a private Hub model + card |
-| 3. score | `score.py` | `rtx-pro-6000` (`--bs 512`) | bulk-scores any Parquet (or Hub dataset URI) from a bucket dir or Hub model ID |
+| step     | script     | default flavor              | what it does                                                                                                                      |
+| :------- | :--------- | :-------------------------- | :-------------------------------------------------------------------------------------------------------------------------------- |
+| 1. label | `label.py` | `rtx-pro-6000` (`--fp8`)    | runs `pplx-decider-v1.2` in process on your sample + gold rows; saves full probability vectors in resumable Parquet parts         |
+| 2. train | `train.py` | `a10g-small`                | fine-tunes a 47M ModernBERT student on soft probabilities; writes `metrics.json` and optionally pushes a private Hub model + card |
+| 3. score | `score.py` | `rtx-pro-6000` (`--bs 512`) | bulk-scores any Parquet (or Hub dataset URI) from a bucket dir or Hub model ID                                                    |
 
 Optional worked-example scripts: `sample.py` (`cpu-upgrade`) samples CC0 metadata from `secemp9/arxiv-complete` and
 appends a gold JSONL; `chart.py` runs locally to plot yearly shares from the arXiv scores.
@@ -104,13 +104,13 @@ Position Track, reproducibility tracks; **caveat:** venue gold has no `method` a
 
 ### Verified full-run receipts (`v2-granite`, 2026-12-02)
 
-| step | Job ID | flavor | runtime | cost | key output |
-|---|---|---|---|---|---|
-| 0. sample | `6b1022b12568543f63dd1bf0` | `cpu-upgrade` | 12s | <$0.01 | 50,653 rows (50,000 train + 653 gold), 0 duplicates, 0 leakage |
-| 1. label (`--fp8`) | `6b1022db219d723235d427eb` | `rtx-pro-6000` | 50m 15s | $2.30 | 17.69 rec/s avg, **91.6%** teacher gold accuracy |
-| 2. train (`granite-47m`) | `6b102f1a219d723235d43f1b` | `a10g-small` | 10m 41s | $0.18 | **90.4%** gold acc, **0.870** macro F1, **0.051** ECE, **93.4%** held-out teacher agreement |
-| 3a. score (`cs.*`) | `6b1037eb219d723235d44a5c` | `rtx-pro-6000` | 8m 06s | $0.37 | 807,347 rows at **1,836 rec/s** (`--bs 512`) |
-| 3b. score (all arXiv) | `6b1037ec2568543f63dd3b7d` | `rtx-pro-6000` | 28m 51s | $1.32 | 3,148,796 rows at **1,878 rec/s** (**$0.42 / 1M**) |
+| step                     | Job ID                     | flavor         | runtime |   cost | key output                                                                                  |
+| :----------------------- | :------------------------- | :------------- | ------: | -----: | :------------------------------------------------------------------------------------------ |
+| 0. sample                | `6b1022b12568543f63dd1bf0` | `cpu-upgrade`  |     12s | <$0.01 | 50,653 rows (50,000 train + 653 gold), 0 duplicates, 0 leakage                              |
+| 1. label (`--fp8`)       | `6b1022db219d723235d427eb` | `rtx-pro-6000` | 50m 15s |  $2.30 | 17.69 rec/s avg, **91.6%** teacher gold accuracy                                            |
+| 2. train (`granite-47m`) | `6b102f1a219d723235d43f1b` | `a10g-small`   | 10m 41s |  $0.18 | **90.4%** gold acc, **0.870** macro F1, **0.051** ECE, **93.4%** held-out teacher agreement |
+| 3a. score (`cs.*`)       | `6b1037eb219d723235d44a5c` | `rtx-pro-6000` |  8m 06s |  $0.37 | 807,347 rows at **1,836 rec/s** (`--bs 512`)                                                |
+| 3b. score (all arXiv)    | `6b1037ec2568543f63dd3b7d` | `rtx-pro-6000` | 28m 51s |  $1.32 | 3,148,796 rows at **1,878 rec/s** (**$0.42 / 1M**)                                          |
 
 End-to-end cost: **$2.85** for 50k labels + training + 807k `cs.*` abstracts, or **$3.80** with all 3.15M arXiv abstracts.
 Across all 807,347 `cs.*` abstracts, this FP8 + `granite-47m` run agreed with an earlier `h200` bf16 + `EdgeCoder-31M`
@@ -121,14 +121,14 @@ run on **94.93%** of papers (every class share within ±0.26 pts; `benchmark_dat
 
 Because the bucket decouples labelling from training, testing extra student backbones (`--base`) costs **$0.04–$0.18** each:
 
-| model | params | licence | venue gold acc (653) | macro F1 | ECE | train time | scoring speed | est. cost / 1M |
-|---|---|---|---|---|---|---|---|---|
-| `pplx-decider-v1.2` (teacher) | 26B | Apache-2.0 | **91.6%** | — | — | — | 17.7 rec/s (`rtx-pro-6000 --fp8`) | ~$42 |
-| **`granite-embedding-small-english-r2` (default)** | 47M | Apache-2.0 | **91.1%** (90.8–91.4%, 3 seeds) | **0.883–0.890** | 0.053–0.057 | 9.6 min (`a10g-small`, $0.16) | 1,836 rec/s (`rtx-pro-6000`), 699 (`a10g-small`) | ~$0.40–$0.42 |
-| `ettin-encoder-32m` | 32M | MIT | 89.7% (1 seed) | 0.853 | 0.052 | 11.0 min (`l4x1`, $0.15) | 717 rec/s (`l4x1`) | $0.31 |
-| `EdgeCoder-31M` (`--flash`) | 31M | Apache-2.0 | 89.1% (88.7–89.4%, 3 seeds) | 0.830 | 0.048 | 7.2 min (`l4x1`, $0.10) | 946–1,014 rec/s (`l4x1`) | $0.24 (`l4x1`), $0.59 (CPU) |
-| **`ettin-encoder-17m` (fastest)** | 17M | MIT | 87.7% (1 seed) | 0.834 | **0.041** | **2.6 min** (`a10g-small`, $0.04) | **1,572 rec/s** (`a10g-small`) | **$0.18** |
-| `GLiNER2.5-Decide` (zero-shot) | 340M | Apache-2.0 | 74.0% | — | — | — | 0.5 rec/s (`cpu-upgrade`) | — |
+| model                                              | params | licence    | venue gold acc (653)            | macro F1        | ECE         | train time                        | scoring speed                                    | est. cost / 1M              |
+| :------------------------------------------------- | -----: | :--------- | :------------------------------ | :-------------- | :---------- | :-------------------------------- | :----------------------------------------------- | :-------------------------- |
+| `pplx-decider-v1.2` (teacher)                      |    26B | Apache-2.0 | **91.6%**                       | —               | —           | —                                 | 17.7 rec/s (`rtx-pro-6000 --fp8`)                | ~$42                        |
+| **`granite-embedding-small-english-r2` (default)** |    47M | Apache-2.0 | **91.1%** (90.8–91.4%, 3 seeds) | **0.883–0.890** | 0.053–0.057 | 9.6 min (`a10g-small`, $0.16)     | 1,836 rec/s (`rtx-pro-6000`), 699 (`a10g-small`) | ~$0.40–$0.42                |
+| `ettin-encoder-32m`                                |    32M | MIT        | 89.7% (1 seed)                  | 0.853           | 0.052       | 11.0 min (`l4x1`, $0.15)          | 717 rec/s (`l4x1`)                               | $0.31                       |
+| `EdgeCoder-31M` (`--flash`)                        |    31M | Apache-2.0 | 89.1% (88.7–89.4%, 3 seeds)     | 0.830           | 0.048       | 7.2 min (`l4x1`, $0.10)           | 946–1,014 rec/s (`l4x1`)                         | $0.24 (`l4x1`), $0.59 (CPU) |
+| **`ettin-encoder-17m` (fastest)**                  |    17M | MIT        | 87.7% (1 seed)                  | 0.834           | **0.041**   | **2.6 min** (`a10g-small`, $0.04) | **1,572 rec/s** (`a10g-small`)                   | **$0.18**                   |
+| `GLiNER2.5-Decide` (zero-shot)                     |   340M | Apache-2.0 | 74.0%                           | —               | —           | —                                 | 0.5 rec/s (`cpu-upgrade`)                        | —                           |
 
 - **When distillation breaks even:** teacher costs ~$42/1M vs ~$0.42/1M (`granite-47m`) or $0.18/1M (`ettin-17m`). A 25k run (~$1.25 upfront, within ~1 pt of 48k) breaks even at **~30k texts**; a 50k run (~$2.48 upfront) at **~60k texts**.
 - **Why `granite-47m` is the default:** contrastively pretrained ModernBERT ([arXiv:2508.21085](https://arxiv.org/abs/2508.21085)), native in `transformers` with zero custom code. On three 1-seed transfer tests it avoided the rare-class collapse seen in `EdgeCoder-31M`: **arXiv `cs.*` category** (20 classes, 18k train: **70.6% / 77.9%** vs 59.9% / 70.8%), **PubMed pub type** (6 classes, 20k train: **89.9% / 96.4%**, ECE 0.026 vs teacher 90.0% / 96.1%), and **CFPB complaints** (6 classes, 2k skewed train: **78.3% / 84.8%** vs 25.0% / 72.4%). Also verified on **AG News** (`doc_id` / `article_text`, 640 rows: 83.0% vs 90.0% teacher).
