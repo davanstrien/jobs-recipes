@@ -59,9 +59,9 @@ hf jobs uv run --flavor rtx-pro-6000 --timeout 30m --scheduling-timeout 10m --se
     --id-col id --text-col text --out /mnt/b/scores.parquet --bs 512
 ```
 
-**Smoke test first (~$0.30):** run on a 2,000-row sample (`--chunk 1000 --fp8`, ~5m / $0.25), train with `--epochs 1`
-(~1m / $0.02), and score with `--limit 5000` (~1m / $0.02). Read 20 teacher outputs and check `teacher_gold_acc` before
-paying for 25k–50k labels.
+**Smoke test first (~$0.30):** run Step 1 with `--limit 2000 --chunk 1000 --fp8` (caps `train` rows while keeping all
+`gold` rows; ~5m / $0.25), Step 2 with `--epochs 1` (~1m / $0.02), and Step 3 with `--limit 5000` (~1m / $0.02). Read
+20 teacher outputs and check `teacher_gold_acc` before paying for 25k–50k labels.
 
 Add `--detach` to get the Job ID immediately, then follow with `hf jobs inspect`, `hf jobs logs -f`, and `hf jobs wait`
 (see [Watch, cost and stop a Job](../README.md#watch-cost-and-stop-a-job)). To let a coding agent run the hardware

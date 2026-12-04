@@ -17,13 +17,13 @@ Read `README.md` first for commands and reference runtimes. Run `hf jobs --help`
 
 Run from repo root with `--detach`. Check each step before launching the next:
 
-| step                      | command / focus                                                                                         | check before continuing                                                                                         |
-| :------------------------ | :------------------------------------------------------------------------------------------------------ | :-------------------------------------------------------------------------------------------------------------- |
-| 0. teacher check *(opt.)* | `label.py --limit <gold_n>` on 2–3 decision models                                                      | Compare `teacher_gold_acc`; teacher quality dominates student quality.                                          |
-| 1. smoke *(2k rows)*      | `label.py --chunk 1000 --fp8` → `train.py --epochs 1` → `score.py --limit 5000`                         | Read 20 labelled rows with the user and check `teacher_gold_acc`. Stop and fix criteria if weak.                |
-| 2. full label *(25k–50k)* | `label.py --chunk 2000 --fp8` (`timeout ≈ rows / rec_per_s + 20m`)                                      | `total_rows` matches sample. On timeout, re-run with identical flags to resume (`meta.json` guards mismatches). |
-| 3. train / sweep          | `train.py --target soft` (default `granite-47m`; optionally sweep `--base` on the same teacher Parquet) | Evaluate `metrics.json` below.                                                                                  |
-| 4. bulk score             | `score.py` from bucket dir or `--push-to-hub` repo ID                                                   | `n` in `DONE` matches expected rows.                                                                            |
+| step                      | command / focus                                                                                         | check before continuing                                                                                                    |
+| :------------------------ | :------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------- |
+| 0. teacher check *(opt.)* | `label.py --only-gold` on 2–3 decision models                                                           | Compare `teacher_gold_acc`; teacher quality dominates student quality.                                                     |
+| 1. smoke *(2k rows)*      | `label.py --limit 2000 --chunk 1000 --fp8` → `train.py --epochs 1` → `score.py --limit 5000`            | `--limit` keeps all `gold` rows. Read 20 labelled rows with the user and check `teacher_gold_acc`; fix criteria if weak.   |
+| 2. full label *(25k–50k)* | `label.py --chunk 2000 --fp8` (`timeout ≈ rows / rec_per_s + 20m`)                                      | `total_rows` matches sample. On timeout, re-run with identical flags to resume (`meta.json` guards mismatches).            |
+| 3. train / sweep          | `train.py --target soft` (default `granite-47m`; optionally sweep `--base` on the same teacher Parquet) | Evaluate `metrics.json` below.                                                                                             |
+| 4. bulk score             | `score.py` from bucket dir or `--push-to-hub` repo ID                                                   | `n` in `DONE` matches expected rows.                                                                                       |
 
 ## Evaluating `metrics.json`
 

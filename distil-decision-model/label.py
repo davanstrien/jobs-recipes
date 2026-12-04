@@ -61,7 +61,8 @@ ap.add_argument("--dir", type=Path, required=True)
 ap.add_argument("--run", required=True)
 ap.add_argument("--model", default="perplexity-ai/pplx-decider-v1.2")
 ap.add_argument("--text-col", default=None, help="single text column to classify (default: Title + Abstract)")
-ap.add_argument("--limit", type=int, default=0)
+ap.add_argument("--limit", type=int, default=0, help="cap train rows (keeps all set=='gold' rows when 'set' exists)")
+ap.add_argument("--only-gold", action="store_true", help="label only set=='gold' rows (for teacher checks)")
 ap.add_argument("--chunk", type=int, default=2000)
 ap.add_argument("--fp8", action="store_true")
 a = ap.parse_args()
@@ -73,10 +74,19 @@ question_sha = hashlib.sha256(json.dumps(question, sort_keys=True).encode()).hex
 
 local = Path("/tmp/sample.parquet")
 shutil.copyfile(a.sample, local)  # one sequential read off the mount
-tab = pq.read_table(local)
-if a.limit:
-    tab = tab.slice(0, a.limit)
-rows = tab.to_pylist()
+rows = pq.read_table(local).to_pylist()
+if a.only_gold:
+    assert rows and "set" in rows[0], "--only-gold requires a 'set' column"
+    rows = [r for r in rows if r.get("set") == "gold"]
+    if a.limit:
+        rows = rows[: a.limit]
+elif a.limit:
+    if rows and "set" in rows[0]:
+        train_rows = [r for r in rows if r.get("set") != "gold"][: a.limit]
+        gold_rows = [r for r in rows if r.get("set") == "gold"]
+        rows = train_rows + gold_rows
+    else:
+        rows = rows[: a.limit]
 assert rows, f"empty sample: {a.sample}"
 if a.text_col:
     assert a.text_col in rows[0], f"--text-col '{a.text_col}' not found in {list(rows[0])}"
@@ -94,6 +104,7 @@ meta = {
     "fp8": a.fp8,
     "chunk": a.chunk,
     "limit": a.limit,
+    "only_gold": a.only_gold,
     "n_rows": len(rows),
     "labels": LABELS,
     "question_sha256": question_sha,
