@@ -4,6 +4,9 @@ Fine-tune [Kev-4B](https://huggingface.co/jaredpalmer/kev-4b), an open decision 
 question about a text: for example "Which team should handle this message?" with your own labels. Kev gives a
 probability for each answer, so you can act on the confident cases and send the rest to a person.
 
+If you do not have labelled training data yet — or want a tiny 17M–47M encoder for cheap bulk scoring — see
+[distil-decision-model](../distil-decision-model/) instead.
+
 Three Jobs, from a labelled Hub dataset to a model on the Hub:
 
 | step | script | flavor | what it does |
