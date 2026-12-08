@@ -23,8 +23,8 @@ maintained community fork of Kaniko, which runs entirely in userspace inside an 
 
    ```bash
    hf extensions install hf-containers
-   hf containers create <owner>/<repo>        # public (required today for HF Jobs pulls)
-   # or: hf containers create <owner>/<repo> --private
+   hf containers create <owner>/<repo> --private
+   # omit --private (or make public later) when sharing images with other users
    ```
 
    Or via the Hub UI at [huggingface.co/new-container](https://huggingface.co/new-container), or API:
@@ -33,12 +33,13 @@ maintained community fork of Kaniko, which runs entirely in userspace inside an 
    curl -X POST https://huggingface.co/api/containers/<owner>/<repo> \
      -H "Authorization: Bearer $HF_TOKEN" \
      -H "Content-Type: application/json" \
-     -d '{"private": false}'
+     -d '{"private": true}'
    ```
 
-3. **Visibility note for HF Jobs:** as tested on `2026-12-07`, HF Jobs cannot pull private `cr.hf.co` images across
-   namespaces (`ErrImagePull: insufficient_scope`). If you intend to run the built image on HF Jobs, create it as
-   public (or make it public after checking it).
+3. **Visibility on HF Jobs:** HF Jobs pulls both **public** and **private** `cr.hf.co` images automatically — for
+   private images, Jobs authenticates as the submitter using a short-lived credential scoped to that repo (no
+   `HF_TOKEN` is injected into the container), provided you have read access to the repo or org. Build and smoke-test
+   privately first, then make the repo public only if external users need to pull it.
 
 ## Run it
 

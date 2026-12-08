@@ -8,9 +8,11 @@ stop rules for an agent that runs the recipe for a user.
 1. Path to the build context folder and `Dockerfile`.
 2. Target image reference: `cr.hf.co/<owner>/<repo>:<tag>` (must be lowercase; prefer explicit version tags over
    `:latest` alone).
-3. Visibility: private (default) or public. Note that HF Jobs currently cannot pull private `cr.hf.co` images across
-   namespaces (`ErrImagePull: insufficient_scope`), so ask explicitly before creating or making a repo public.
-4. Whether to run a smoke Job against the built image afterward (requires a public repo today).
+3. Visibility: private (default) or public. HF Jobs pulls private `cr.hf.co` images automatically as the submitter
+   (short-lived single-repo credential, no `HF_TOKEN` inside the container) as long as the user has read access to the
+   repo or org. Keep repos private while building and testing; ask explicitly before creating or making a repo public
+   (only needed when external users must pull the image).
+4. Whether to run a smoke Job against the built image afterward (works on both private and public `cr.hf.co` repos).
 
 ## Procedure
 
@@ -41,7 +43,7 @@ stop rules for an agent that runs the recipe for a user.
    - Confirm the log ends with `RESULT destination=... digest=sha256:...`.
    - Inspect metadata without downloading layers (if `crane` is available): verify `architecture == amd64`, check layer
      sizes for accidental multi-GB caches, and confirm no secrets appear in `Env` or `History`.
-   - If the repo is public and the user asked for a smoke check, run a short `hf jobs run --flavor cpu-basic --timeout 3m <dest> -- <check-cmd>` (e.g. `uv --version` and key Python imports).
+   - If the user asked for a smoke check, run a short `hf jobs run --flavor cpu-basic --timeout 3m <dest> -- <check-cmd>` (e.g. `uv --version` and key Python imports; works for both private and public `cr.hf.co` repos without passing `HF_TOKEN`).
 5. **Report to the user.**
    - Return the image reference, exact `sha256:` digest, Hub page URL (`https://huggingface.co/containers/<owner>/<repo>`),
      Job id, flavor, duration, and cost.
