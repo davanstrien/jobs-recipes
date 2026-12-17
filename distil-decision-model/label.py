@@ -20,6 +20,7 @@
 
 Resumable: writes one Parquet part per --chunk records to <dir>/<run>/parts/ and skips completed parts, then
 merges the expected parts into <dir>/<run>.parquet (every input column, p_<label> per label, label, max_p).
+Resume is bound to the input Parquet SHA-256 and teacher revision recorded in meta.json.
 
     hf jobs uv run --flavor rtx-pro-6000 --timeout 75m --secrets HF_TOKEN -v hf://buckets/<you>/<bucket>:/mnt/b \
         -v ./distil-decision-model:/recipe:ro distil-decision-model/label.py -- \
@@ -30,6 +31,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import shutil
 import sys
 import time
@@ -37,6 +39,25 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+
+DEFAULT_MODEL = "perplexity-ai/pplx-decider-v1.2"
+TESTED_TEACHER_REVISION = "9ae201ab9bf1314b805c19ac4e8d58edcae41a0a"
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def resolve_teacher_revision(repo_id: str, revision: str | None) -> str:
+    if revision is None and repo_id == DEFAULT_MODEL:
+        return TESTED_TEACHER_REVISION
+    from huggingface_hub import HfApi  # noqa: E402
+
+    return HfApi().model_info(repo_id, revision=revision).sha
 
 
 def atomic_copy(src: Path, dst: Path) -> None:
@@ -59,9 +80,11 @@ ap.add_argument("--labels", type=Path, required=True, help="JSON file with {inst
 ap.add_argument("--qkey", default="none", help="key of the question in --labels; 'none' for a top-level question")
 ap.add_argument("--dir", type=Path, required=True)
 ap.add_argument("--run", required=True)
-ap.add_argument("--model", default="perplexity-ai/pplx-decider-v1.2")
+ap.add_argument("--model", default=DEFAULT_MODEL)
+ap.add_argument("--revision", default=None, help="teacher revision (default: pinned tested commit for the default model, else current head resolved to a commit)")
 ap.add_argument("--text-col", default=None, help="single text column to classify (default: Title + Abstract)")
-ap.add_argument("--limit", type=int, default=0, help="cap train rows (keeps all set=='gold' rows when 'set' exists)")
+ap.add_argument("--limit", type=int, default=0, help="seeded random sample cap on train rows (keeps all set=='gold' rows when 'set' exists)")
+ap.add_argument("--seed", type=int, default=42, help="random seed used when --limit samples rows (default: 42)")
 ap.add_argument("--only-gold", action="store_true", help="label only set=='gold' rows (for teacher checks)")
 ap.add_argument("--chunk", type=int, default=2000)
 ap.add_argument("--fp8", action="store_true")
@@ -71,22 +94,32 @@ qfile = json.loads(a.labels.read_text())
 question = qfile if a.qkey in ("", "none") else qfile[a.qkey]
 LABELS = list(question["criteria"])
 question_sha = hashlib.sha256(json.dumps(question, sort_keys=True).encode()).hexdigest()[:16]
+teacher_revision = resolve_teacher_revision(a.model, a.revision)
 
 local = Path("/tmp/sample.parquet")
 shutil.copyfile(a.sample, local)  # one sequential read off the mount
+input_sha256 = sha256_file(local)
 rows = pq.read_table(local).to_pylist()
+rng = random.Random(a.seed)
 if a.only_gold:
     assert rows and "set" in rows[0], "--only-gold requires a 'set' column"
     rows = [r for r in rows if r.get("set") == "gold"]
-    if a.limit:
-        rows = rows[: a.limit]
+    if a.limit and len(rows) > a.limit:
+        idxs = sorted(rng.sample(range(len(rows)), a.limit))
+        rows = [rows[i] for i in idxs]
 elif a.limit:
     if rows and "set" in rows[0]:
-        train_rows = [r for r in rows if r.get("set") != "gold"][: a.limit]
+        all_train = [r for r in rows if r.get("set") != "gold"]
+        if len(all_train) > a.limit:
+            idxs = sorted(rng.sample(range(len(all_train)), a.limit))
+            train_rows = [all_train[i] for i in idxs]
+        else:
+            train_rows = all_train
         gold_rows = [r for r in rows if r.get("set") == "gold"]
         rows = train_rows + gold_rows
-    else:
-        rows = rows[: a.limit]
+    elif len(rows) > a.limit:
+        idxs = sorted(rng.sample(range(len(rows)), a.limit))
+        rows = [rows[i] for i in idxs]
 assert rows, f"empty sample: {a.sample}"
 if a.text_col:
     assert a.text_col in rows[0], f"--text-col '{a.text_col}' not found in {list(rows[0])}"
@@ -101,18 +134,27 @@ parts.mkdir(parents=True, exist_ok=True)
 
 meta = {
     "model": a.model,
+    "model_revision": teacher_revision,
     "fp8": a.fp8,
     "chunk": a.chunk,
     "limit": a.limit,
+    "seed": a.seed if a.limit else None,
     "only_gold": a.only_gold,
     "n_rows": len(rows),
+    "input_sha256": input_sha256,
     "labels": LABELS,
     "question_sha256": question_sha,
     "text_col": a.text_col,
 }
 meta_path = run_dir / "meta.json"
+existing_parts = list(parts.iterdir())
 if meta_path.exists():
     prev = json.loads(meta_path.read_text())
+    if "input_sha256" not in prev:
+        raise SystemExit(
+            f"Refusing to resume unverified legacy run {run_dir}: meta.json has no input_sha256. "
+            "Use a new --run name or delete the old run directory."
+        )
     mismatches = {k: (prev.get(k), meta[k]) for k in meta if prev.get(k) != meta[k]}
     if mismatches:
         raise SystemExit(
@@ -121,6 +163,11 @@ if meta_path.exists():
         )
     print(f"resuming {run_dir} (meta verified)", flush=True)
 else:
+    if existing_parts:
+        raise SystemExit(
+            f"Refusing to resume {run_dir}: found {len(existing_parts)} part file(s) without meta.json. "
+            "Use a new --run name or delete the old run directory."
+        )
     atomic_write_text(meta_path, json.dumps(meta, indent=1))
 
 print(f"{len(rows)} records, {len(LABELS)} labels, flavor={os.environ.get('HF_JOB_FLAVOR')}, fp8={a.fp8}", flush=True)
@@ -137,7 +184,7 @@ if missing_parts:
     from huggingface_hub import snapshot_download  # noqa: E402
 
     t0 = time.time()
-    path = Path(snapshot_download(a.model))
+    path = Path(snapshot_download(a.model, revision=teacher_revision))
     sys.path.insert(0, str(path / "source" / "src"))
     from pplx_decider import Decider, FastOptions  # noqa: E402
 
@@ -196,6 +243,7 @@ if "set" in merged.column_names and "gold" in merged.column_names:
 
 rec = {
     "model": a.model,
+    "model_revision": teacher_revision,
     "fp8": a.fp8,
     "flavor": os.environ.get("HF_JOB_FLAVOR"),
     "job": os.environ.get("HF_JOB_ID"),

@@ -27,6 +27,7 @@ or --text-col), p_<label> (teacher probabilities) and optionally gold (also on t
 Holds out up to --heldout train rows (safely capped at 20% of train rows on small samples).
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -40,6 +41,51 @@ import torch.nn.functional as F
 from sklearn.metrics import f1_score
 from torch.utils.data import DataLoader
 from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
+
+DEFAULT_BASE = "ibm-granite/granite-embedding-small-english-r2"
+TESTED_BASE_REVISION = "2ab6fa8ea2d674564defd37171ae19079b864b33"
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def resolve_base_revision(repo_id: str, revision: str | None) -> str:
+    if revision is None and repo_id == DEFAULT_BASE:
+        return TESTED_BASE_REVISION
+    from huggingface_hub import HfApi  # noqa: E402
+
+    return HfApi().model_info(repo_id, revision=revision).sha
+
+
+def push_private_model(api, repo_id: str, folder_path: Path) -> None:
+    def require_private(must_exist: bool) -> None:
+        try:
+            info = api.model_info(repo_id)
+        except Exception as exc:
+            if not must_exist and getattr(getattr(exc, "response", None), "status_code", None) == 404:
+                return
+            raise SystemExit(
+                f"Refusing to upload: cannot verify visibility of model repo '{repo_id}': {exc}"
+            ) from exc
+        if getattr(info, "private", None) is not True:
+            raise SystemExit(
+                f"Refusing to upload to model repo '{repo_id}' with non-private or unknown visibility. "
+                "Use a new or private repo ID."
+            )
+
+    require_private(must_exist=False)
+    api.create_repo(repo_id, exist_ok=True, private=True)
+    require_private(must_exist=True)
+    api.upload_folder(
+        folder_path=str(folder_path),
+        repo_id=repo_id,
+        commit_message="Upload distilled student model",
+    )
 
 
 def atomic_copy(src: Path, dst: Path) -> None:
@@ -99,7 +145,8 @@ def build_model_card(repo_id: str, metrics: dict) -> str:
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", type=Path, required=True)
 ap.add_argument("--out", type=Path, required=True)
-ap.add_argument("--base", default="ibm-granite/granite-embedding-small-english-r2")
+ap.add_argument("--base", default=DEFAULT_BASE)
+ap.add_argument("--base-revision", default=None, help="student base revision (default: pinned tested commit for the default base, else current head resolved to a commit)")
 ap.add_argument("--target", choices=["soft", "hard", "gold"], default="soft")
 ap.add_argument("--text-col", default=None, help="single text column (default: title + abstract)")
 ap.add_argument("--id-col", default="paper_id", help="row identifier column (default: paper_id)")
@@ -116,8 +163,10 @@ a = ap.parse_args()
 
 torch.manual_seed(a.seed)
 dev = "cuda" if torch.cuda.is_available() else "cpu"
+base_revision = resolve_base_revision(a.base, a.base_revision)
 
 shutil.copyfile(a.data, "/tmp/data.parquet")
+data_sha256 = sha256_file(Path("/tmp/data.parquet"))
 rows = pq.read_table("/tmp/data.parquet").to_pylist()
 assert rows, f"empty data file: {a.data}"
 assert a.id_col in rows[0], f"--id-col '{a.id_col}' not found in {list(rows[0])}"
@@ -155,13 +204,18 @@ if a.limit:
 assert len(train) > 0, f"no training rows left (train_all={len(train_all)}, heldout={n_held})"
 print(f"labels {LABELS}\ntrain {len(train)}  held-out {len(held)}  gold {len(gold_rows)}  target {a.target}  device {dev}", flush=True)
 
-tok = AutoTokenizer.from_pretrained(a.base)
+tok = AutoTokenizer.from_pretrained(a.base, revision=base_revision)
 if a.flash:
     from flashdeberta import FlashDebertaV2ForSequenceClassification as ModelCls
 else:
     ModelCls = AutoModelForSequenceClassification
 model = ModelCls.from_pretrained(
-    a.base, num_labels=len(LABELS), id2label=dict(enumerate(LABELS)), label2id=L2I, dtype=torch.float32
+    a.base,
+    revision=base_revision,
+    num_labels=len(LABELS),
+    id2label=dict(enumerate(LABELS)),
+    label2id=L2I,
+    dtype=torch.float32,
 ).to(dev)
 amp = dict(device_type="cuda", dtype=torch.bfloat16) if dev == "cuda" else dict(device_type="cpu", enabled=False)
 
@@ -269,7 +323,9 @@ for ep in range(int(np.ceil(a.epochs))):
 metrics = evaluate()
 metrics.update({
     "data": str(a.data),
+    "data_sha256": data_sha256,
     "base": a.base,
+    "base_revision": base_revision,
     "target": a.target,
     "flash": a.flash,
     "labels": LABELS,
@@ -301,8 +357,7 @@ if a.push_to_hub:
 
     (local_model / "README.md").write_text(build_model_card(a.push_to_hub, metrics))
     api = HfApi()
-    api.create_repo(a.push_to_hub, exist_ok=True, private=True)
-    api.upload_folder(folder_path=str(local_model), repo_id=a.push_to_hub, commit_message="Upload distilled student model")
+    push_private_model(api, a.push_to_hub, local_model)
     metrics["hub_repo"] = a.push_to_hub
     print(f"pushed private model to https://huggingface.co/{a.push_to_hub}", flush=True)
 

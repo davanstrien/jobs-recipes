@@ -28,7 +28,7 @@ recipe in this repository has several files or steps, a tested full run with its
 | recipe                                          | what you get                                                                                                                                                                    | hardware, time, cost                                                                                       |
 | :---------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | :--------------------------------------------------------------------------------------------------------- |
 | [decision-model](decision-model/)               | a fine-tuned Kev-4B decision model that answers one question about a text with your labels, pushed with a model card (when you already have labelled training data)             | 1 × A100 (`a100-large`), 78 min for 2,000 records, about $3.30                                             |
-| [distil-decision-model](distil-decision-model/) | a 47M encoder classifier distilled from a 26B open decision model (`pplx-decider-v1.2`) with no training set — 90.4–91.4 % on venue gold vs 91.6 % teacher in the arXiv example | 1 × RTX PRO 6000 + 1 × A10G, 69 min end-to-end (50k labels + train + 807k `cs.*`), $2.85 ($3.80 all arXiv) |
+| [distil-decision-model](distil-decision-model/) | a 47M encoder classifier distilled from a 26B open decision model (`pplx-decider-v1.2`) with no training set — 90.4 % on 653 venue-gold papers in the verified FP8 run (3-seed bf16 sweep: 91.1 % mean, 90.8–91.4 %) vs 91.6 % teacher in the arXiv example | sequential Jobs: RTX PRO 6000 + A10G, 69 min end-to-end (50k labels + train + 807k `cs.*`), $2.85 ($3.80 scoring all arXiv) |
 | [filter-dataset](filter-dataset/)               | a filtered subset of a large Hub dataset, pushed as a new dataset; one SQL expression, Polars or DuckDB                                                                         | 1 CPU Job (`cpu-upgrade`), 6-8 min for 97M FineWeb-Edu rows (Polars), under $0.01                          |
 | [tiny-voca](tiny-voca/)                         | a 4.5M-parameter English TTS model with two voices, trained from scratch; WER close to the released checkpoint in one tested run                                                | 1 × RTX PRO 6000, about 5.5 h, about $15                                                                   |
 
@@ -36,7 +36,7 @@ recipe in this repository has several files or steps, a tested full run with its
 
 - A Hugging Face account that can run Jobs (a paid plan or credits).
 - The `hf` CLI (`pip install -U huggingface_hub`), logged in with a token that can write.
-- For recipes that keep state: a bucket, `hf buckets create <you>/<bucket> --private`.
+- For recipes that keep state: a private bucket (`hf buckets create <you>/<bucket> --private`; verify `"private": true` via `hf buckets info <you>/<bucket> --json`).
 
 Run the commands from the root of this repository. A recipe made of one uv script runs it with `hf jobs uv run
 <recipe>/<script>.py`, which uploads the local script for you. A recipe with several files mounts its folder into the
@@ -60,7 +60,8 @@ a script option with the same name never reaches the script. Put `--` before the
 - Cost = running time × the flavor's price per hour (`hf jobs hardware`).
 - `--secrets HF_TOKEN` passes your token to the Job: from the `HF_TOKEN` variable, or else from `hf auth login`.
 - A local folder in `-v` (for example `-v ./tiny-voca:/scripts:ro`) and a local script in `hf jobs uv run` are first
-  copied to a bucket in your namespace (`<you>/jobs-artifacts`), which the Job mounts.
+  copied to a bucket in your namespace (`<you>/jobs-artifacts`), which the Job mounts. Verify
+  `hf buckets info <you>/jobs-artifacts --json` reports `"private": true` before launching with local attachments.
 
 ## Add a recipe
 

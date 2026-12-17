@@ -15,8 +15,8 @@
 their ids are removed from the sample. Sampled rows get set="train".
 
 Reads only CC0 metadata columns (paper_id, title, abstract, primary_category, first_version_date) from
-secemp9/arxiv-complete config `metadata`. Year quota is proportional to sqrt(papers in that year), so old years
-are not drowned out by the last few years and recent years still get most rows.
+secemp9/arxiv-complete at its pinned tested revision (config `metadata`). Year quota is proportional to sqrt(papers in
+that year), so old years are not drowned out by the last few years and recent years still get most rows.
 """
 import argparse
 import json
@@ -27,7 +27,8 @@ from pathlib import Path
 
 import duckdb
 
-SRC = "hf://datasets/secemp9/arxiv-complete/metadata/train-00000-of-00001.parquet"
+ARXIV_REVISION = "cee894837962fede5612cccf2a4c7cacf49b4c3a"
+SRC = f"hf://datasets/secemp9/arxiv-complete@{ARXIV_REVISION}/metadata/train-00000-of-00001.parquet"
 
 
 def setup_hf_secret(con: duckdb.DuckDBPyConnection) -> None:
