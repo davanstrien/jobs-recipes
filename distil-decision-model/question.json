@@ -1,0 +1,13 @@
+{
+ "instructions": "What is the main contribution of this paper?",
+ "criteria": {
+  "method": "New method. The paper proposes a new model, algorithm, architecture, training technique or system design, or adapts one to a new domain or problem, and shows that it works.",
+  "empirical": "Empirical study. The paper evaluates, compares or analyses existing methods or models, without its main contribution being a new method. Includes replications, reproductions, negative results and analyses of model behaviour.",
+  "benchmark_dataset": "Benchmark or dataset. The main contribution is a new dataset, corpus, benchmark, evaluation suite or annotation resource.",
+  "software": "Software or tool. The main contribution is a software library, framework, toolkit or open-source system that others can use.",
+  "theory": "Theory. The main contribution is formal: theorems, proofs, bounds, complexity results or mathematical analysis.",
+  "survey": "Survey or tutorial. The paper reviews, organises or teaches existing work in a field, rather than presenting new results.",
+  "position": "Position or perspective. The paper argues for a viewpoint, agenda or change in practice, rather than presenting new methods or results.",
+  "other": "Other. Theses, lecture notes, errata, proceedings front matter, technical reports or anything that fits none of the above."
+ }
+}
