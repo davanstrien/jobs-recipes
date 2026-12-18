@@ -34,6 +34,7 @@ import os
 import random
 import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -96,7 +97,9 @@ LABELS = list(question["criteria"])
 question_sha = hashlib.sha256(json.dumps(question, sort_keys=True).encode()).hexdigest()[:16]
 teacher_revision = resolve_teacher_revision(a.model, a.revision)
 
-local = Path("/tmp/sample.parquet")
+local_tmp_ctx = tempfile.TemporaryDirectory(prefix="distil-label-")
+local_tmp = Path(local_tmp_ctx.name)
+local = local_tmp / "sample.parquet"
 shutil.copyfile(a.sample, local)  # one sequential read off the mount
 input_sha256 = sha256_file(local)
 rows = pq.read_table(local).to_pylist()
@@ -121,6 +124,12 @@ elif a.limit:
         idxs = sorted(rng.sample(range(len(rows)), a.limit))
         rows = [rows[i] for i in idxs]
 assert rows, f"empty sample: {a.sample}"
+reserved_collisions = [c for c in rows[0] if c in ("label", "max_p") or c.startswith("p_")]
+if reserved_collisions:
+    raise SystemExit(
+        f"Refusing to label {a.sample}: input contains reserved column(s) {reserved_collisions} "
+        "('label', 'max_p', or 'p_*' would collide with teacher probability outputs). Rename or drop them first."
+    )
 if a.text_col:
     assert a.text_col in rows[0], f"--text-col '{a.text_col}' not found in {list(rows[0])}"
 else:
@@ -219,8 +228,11 @@ if missing_parts:
             cols[f"p_{k}"] = [float(p[k]) for p in probs]  # label names may contain dots (cs.CV): kept as is
         cols["label"] = [max(p, key=p.get) for p in probs]
         cols["max_p"] = [max(p.values()) for p in probs]
-        local_part = Path("/tmp/part.parquet")
-        pq.write_table(pa.table(cols), local_part)
+        local_part = local_tmp / "part.parquet"
+        part_tbl = pa.table(cols)
+        part_meta = dict(part_tbl.schema.metadata or {})
+        part_meta[b"distil_labels"] = json.dumps(LABELS).encode("utf-8")
+        pq.write_table(part_tbl.replace_schema_metadata(part_meta), local_part)
         atomic_copy(local_part, out)
         print(f"{out.name}: {len(chunk)} in {dt:.1f}s = {len(chunk) / dt:.2f} rec/s; total {done} new", flush=True)
 else:
@@ -228,9 +240,13 @@ else:
 
 merged = pa.concat_tables([pq.read_table(f) for f in expected_parts], promote_options="permissive")
 assert merged.num_rows == len(rows), f"merged rows {merged.num_rows} != expected {len(rows)}"
-local_merged = Path("/tmp/merged.parquet")
+merged_meta = dict(merged.schema.metadata or {})
+merged_meta[b"distil_labels"] = json.dumps(LABELS).encode("utf-8")
+merged = merged.replace_schema_metadata(merged_meta)
+local_merged = local_tmp / "merged.parquet"
 pq.write_table(merged, local_merged)
 atomic_copy(local_merged, a.dir / f"{a.run}.parquet")
+local_tmp_ctx.cleanup()
 
 gold_acc = None
 gold_n = 0

@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -145,6 +146,8 @@ def build_model_card(repo_id: str, metrics: dict) -> str:
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", type=Path, required=True)
 ap.add_argument("--out", type=Path, required=True)
+ap.add_argument("--labels", type=Path, default=None, help="optional question JSON to pin exact expected label names (else uses Parquet distil_labels metadata or validated p_* columns)")
+ap.add_argument("--qkey", default="none", help="key of the question in --labels; 'none' for a top-level question")
 ap.add_argument("--base", default=DEFAULT_BASE)
 ap.add_argument("--base-revision", default=None, help="student base revision (default: pinned tested commit for the default base, else current head resolved to a commit)")
 ap.add_argument("--target", choices=["soft", "hard", "gold"], default="soft")
@@ -165,9 +168,13 @@ torch.manual_seed(a.seed)
 dev = "cuda" if torch.cuda.is_available() else "cpu"
 base_revision = resolve_base_revision(a.base, a.base_revision)
 
-shutil.copyfile(a.data, "/tmp/data.parquet")
-data_sha256 = sha256_file(Path("/tmp/data.parquet"))
-rows = pq.read_table("/tmp/data.parquet").to_pylist()
+work_tmp_ctx = tempfile.TemporaryDirectory(prefix="distil-train-")
+work_tmp = Path(work_tmp_ctx.name)
+local_data = work_tmp / "data.parquet"
+shutil.copyfile(a.data, local_data)
+data_sha256 = sha256_file(local_data)
+tbl = pq.read_table(local_data)
+rows = tbl.to_pylist()
 assert rows, f"empty data file: {a.data}"
 assert a.id_col in rows[0], f"--id-col '{a.id_col}' not found in {list(rows[0])}"
 if a.text_col:
@@ -177,8 +184,47 @@ else:
         f"expected 'title' and 'abstract' columns (or pass --text-col); got {list(rows[0])}"
     )
 
-LABELS = [c[2:] for c in rows[0] if c.startswith("p_")]
+p_cols = [c[2:] for c in rows[0] if c.startswith("p_")]
+if a.labels is not None:
+    qfile = json.loads(a.labels.read_text())
+    qobj = qfile if a.qkey in ("", "none") else qfile[a.qkey]
+    LABELS = list(qobj["criteria"])
+    missing_p = [f"p_{k}" for k in LABELS if f"p_{k}" not in rows[0]]
+    if missing_p:
+        raise SystemExit(f"Missing expected probability column(s) {missing_p} in {a.data}")
+    extra_p = [f"p_{k}" for k in p_cols if k not in LABELS]
+    if extra_p:
+        raise SystemExit(
+            f"Unexpected p_* column(s) {extra_p} in {a.data} not declared in {a.labels}; "
+            "drop or rename unrelated p_* columns before training."
+        )
+elif tbl.schema.metadata and b"distil_labels" in tbl.schema.metadata:
+    LABELS = list(json.loads(tbl.schema.metadata[b"distil_labels"].decode("utf-8")))
+    missing_p = [f"p_{k}" for k in LABELS if f"p_{k}" not in rows[0]]
+    if missing_p:
+        raise SystemExit(f"Missing probability column(s) {missing_p} recorded in distil_labels metadata")
+    extra_p = [f"p_{k}" for k in p_cols if k not in LABELS]
+    if extra_p:
+        raise SystemExit(f"Unexpected extra p_* column(s) {extra_p} not in distil_labels metadata")
+else:
+    LABELS = p_cols
 assert LABELS, f"no p_<label> columns found in {a.data}"
+# Validate that the selected p_<label> columns form a valid probability distribution (catches stray p_* columns)
+for idx_r, r in enumerate(rows):
+    vals = []
+    for k in LABELS:
+        v = r[f"p_{k}"]
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not np.isfinite(v) or v < -1e-4 or v > 1.0001:
+            raise SystemExit(
+                f"Invalid teacher probability p_{k}={v!r} at row {idx_r}; "
+                "ensure no unrelated p_* column (e.g. p_value) is present or pass --labels."
+            )
+        vals.append(float(v))
+    if abs(sum(vals) - 1.0) > 0.05:
+        raise SystemExit(
+            f"Teacher probability columns {[f'p_{k}' for k in LABELS]} sum to {sum(vals):.4f} at row {idx_r} "
+            "(expected ~1.0); check for an unrelated p_* column or pass --labels."
+        )
 L2I = {k: i for i, k in enumerate(LABELS)}
 
 gold_rows = [r for r in rows if r.get("set") == "gold"]
@@ -266,9 +312,9 @@ def ece(probs, y, bins=15):
     return float(e)
 
 
-def evaluate():
+def evaluate(include_gold: bool = False):
     res = {}
-    if gold_rows:
+    if include_gold and gold_rows:
         pg = predict(gold_rows)
         y = np.array([L2I[r["gold"]] for r in gold_rows])
         present = sorted(set(y))
@@ -318,9 +364,10 @@ for ep in range(int(np.ceil(a.epochs))):
         if step % 100 == 0 or step == 1:
             assert torch.isfinite(loss), loss
             print(f"step {step}/{steps} loss {loss.item():.4f} {(time.time() - t0) / step:.3f}s/step", flush=True)
-    print(f"epoch {ep + 1} done; eval: {json.dumps(evaluate())}", flush=True)
+    # Keep blind gold strictly for one final post-training evaluation.
+    print(f"epoch {ep + 1} done; heldout_eval: {json.dumps(evaluate(include_gold=False))}", flush=True)
 
-metrics = evaluate()
+metrics = evaluate(include_gold=True)
 metrics.update({
     "data": str(a.data),
     "data_sha256": data_sha256,
@@ -339,9 +386,7 @@ metrics.update({
     "job": os.environ.get("HF_JOB_ID"),
 })
 
-local_model = Path("/tmp/model")
-if local_model.exists():
-    shutil.rmtree(local_model)
+local_model = work_tmp / "model"
 local_model.mkdir(parents=True)
 model.save_pretrained(local_model)
 tok.save_pretrained(local_model)
@@ -361,4 +406,5 @@ if a.push_to_hub:
     metrics["hub_repo"] = a.push_to_hub
     print(f"pushed private model to https://huggingface.co/{a.push_to_hub}", flush=True)
 
+work_tmp_ctx.cleanup()
 print("DONE", json.dumps(metrics), flush=True)

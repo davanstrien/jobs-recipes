@@ -67,7 +67,7 @@ if share.empty:
 
 first_y = int(share.index.min())
 last_y = int(share.index.max())
-total_n = len(d)
+total_n = int(counts.loc[share.index].sum())
 count_str = fmt_count(total_n)
 star = "*" if a.partial_year_note else ""
 partial_caption = f" *{last_y} = {a.partial_year_note}." if a.partial_year_note else ""
