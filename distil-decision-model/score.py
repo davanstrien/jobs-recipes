@@ -29,6 +29,7 @@ import argparse
 import json
 import os
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -148,50 +149,50 @@ else:
 assert rows, f"no rows matched filter ({where_clause}) in {a.input}"
 print(f"read {len(rows):,} rows in {time.time() - t:.0f}s; device {dev}", flush=True)
 
-model_path = Path(a.model)
-if model_path.is_dir():
-    local = Path("/tmp/model")
-    if local.exists():
-        shutil.rmtree(local)
-    shutil.copytree(model_path, local)
-    load_ref = str(local)
-else:
-    load_ref = a.model  # Hugging Face Hub model ID
+with tempfile.TemporaryDirectory(prefix="distil-score-") as tmp_root_str:
+    tmp_root = Path(tmp_root_str)
+    model_path = Path(a.model)
+    if model_path.is_dir():
+        local = tmp_root / "model"
+        shutil.copytree(model_path, local)
+        load_ref = str(local)
+    else:
+        load_ref = a.model  # Hugging Face Hub model ID
 
-tok = AutoTokenizer.from_pretrained(load_ref)
-if a.flash:  # Knowledgator FlashDeBERTa (Triton, CUDA only)
-    from flashdeberta import FlashDebertaV2ForSequenceClassification as ModelCls
-else:
-    ModelCls = AutoModelForSequenceClassification
-model = ModelCls.from_pretrained(load_ref, dtype=torch.float32).to(dev).eval()
-labels = [model.config.id2label[i] for i in range(model.config.num_labels)]
-assert_no_output_collisions(meta_cols, labels)
+    tok = AutoTokenizer.from_pretrained(load_ref)
+    if a.flash:  # Knowledgator FlashDeBERTa (Triton, CUDA only)
+        from flashdeberta import FlashDebertaV2ForSequenceClassification as ModelCls
+    else:
+        ModelCls = AutoModelForSequenceClassification
+    model = ModelCls.from_pretrained(load_ref, dtype=torch.float32).to(dev).eval()
+    labels = [model.config.id2label[i] for i in range(model.config.num_labels)]
+    assert_no_output_collisions(meta_cols, labels)
 
-order = np.argsort([len(x) for x in texts])
-probs = np.zeros((len(rows), len(labels)), dtype=np.float16)
-amp = dict(device_type="cuda", dtype=torch.bfloat16) if dev == "cuda" else dict(device_type="cpu", enabled=False)
-t0 = time.time()
-with torch.inference_mode():
-    for bi, i in enumerate(range(0, len(order), a.bs)):
-        idx = order[i:i + a.bs]
-        enc = tok([texts[j] for j in idx], truncation=True, max_length=a.max_len, padding=True, return_tensors="pt").to(dev)
-        with torch.autocast(**amp):
-            p = model(**enc).logits.float().softmax(-1)
-        probs[idx] = p.cpu().numpy().astype(np.float16)
-        if bi % 200 == 0:
-            elapsed = max(time.time() - t0, 1e-6)
-            print(f"{i + len(idx):,}/{len(rows):,} {(i + len(idx)) / elapsed:.0f} rec/s", flush=True)
-secs = max(time.time() - t0, 1e-6)
+    order = np.argsort([len(x) for x in texts])
+    probs = np.zeros((len(rows), len(labels)), dtype=np.float16)
+    amp = dict(device_type="cuda", dtype=torch.bfloat16) if dev == "cuda" else dict(device_type="cpu", enabled=False)
+    t0 = time.time()
+    with torch.inference_mode():
+        for bi, i in enumerate(range(0, len(order), a.bs)):
+            idx = order[i:i + a.bs]
+            enc = tok([texts[j] for j in idx], truncation=True, max_length=a.max_len, padding=True, return_tensors="pt").to(dev)
+            with torch.autocast(**amp):
+                p = model(**enc).logits.float().softmax(-1)
+            probs[idx] = p.cpu().numpy().astype(np.float16)
+            if bi % 200 == 0:
+                elapsed = max(time.time() - t0, 1e-6)
+                print(f"{i + len(idx):,}/{len(rows):,} {(i + len(idx)) / elapsed:.0f} rec/s", flush=True)
+    secs = max(time.time() - t0, 1e-6)
 
-cols = dict(meta_vals)
-for k, name in enumerate(labels):
-    cols[f"p_{name}"] = probs[:, k]
-cols["label"] = [labels[k] for k in probs.argmax(1)]
+    cols = dict(meta_vals)
+    for k, name in enumerate(labels):
+        cols[f"p_{name}"] = probs[:, k]
+    cols["label"] = [labels[k] for k in probs.argmax(1)]
 
-local_out = Path("/tmp/scores.parquet")
-pq.write_table(pa.table(cols), local_out)
-out_path = Path(a.out)
-atomic_copy(local_out, out_path)
+    local_out = tmp_root / "scores.parquet"
+    pq.write_table(pa.table(cols), local_out)
+    out_path = Path(a.out)
+    atomic_copy(local_out, out_path)
 
 rec = {
     "model": a.model,
